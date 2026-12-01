@@ -1,0 +1,475 @@
+---
+title: 19. Grab bag topics
+lightbox: true
+---
+
+Quick extra topics that didn't make it into the syllabus final cut.
+
+```{r}
+#| label: setup
+library(sf)
+library(ggplot2)
+counties_sf <- tigris::counties(state = "24", cb = TRUE) |>
+    dplyr::select(name = NAMELSAD) |>
+    dplyr::left_join(justviz::acs, by = "name") |>
+    sf::st_transform(4326)
+
+dollar <- scales::label_currency()
+comma <- scales::label_number(accuracy = 1, big.mark = ",")
+percent <- scales::label_percent(accuracy = 1)
+
+sf::sf_use_s2(FALSE)
+```
+
+## Leaflet
+
+[Leaflet](https://leafletjs.com/) is a very popular JavaScript library for making interactive maps. There's been a v2.0 in development for a couple years now; they've recently done some beta releases but we'll still work with v1.x, which is what the R package wraps around.
+
+Generally I avoid the R packages that wrap around tools in other languages such as JavaScript; I'd rather just switch languages to use the right tools for the job. But for small, simple projects, using these R packages is fine. There are others for lots of other popular JavaScript libraries such as plotly, highcharts, and lots of other things that build on d3js.
+
+We've mostly rendered our quarto notebooks to markdown, but in order to use javascript libraries, you'll need to render to HTML. Quarto will bundle all the Javascript and CSS you need for you. Similar to making maps with ggplot, you'll pass in some data for the map to be based on, then get map tiles, then add shapes. Some of the arguments use notation with a `~` in front, which you'll see if you use formulas for modeling or with some older R functions.
+
+```{r}
+#| label: leaflet-1
+counties_sf |>
+    leaflet::leaflet() |>
+    leaflet::addTiles() |>
+    leaflet::addPolygons()
+```
+
+The default tiles are from OSM, but you can change it with `addProviderTiles` and a value from the list of presets at `leaflet::providers`. According to the docs you need to give an API key for tile providers that require it, although it's unclear exactly how and at least Stadia seems to be working without one...?
+
+```{r}
+#| label: leaflet-tiles
+counties_sf |>
+    leaflet::leaflet() |>
+    leaflet::addProviderTiles("Stadia.AlidadeSmooth") |>
+    leaflet::addPolygons()
+```
+
+To make a choropleth, we need to make a color scale, which is done differently and more opaquely than we've had with ggplot.
+
+```{r}
+#| label: leaflet-choro
+income_pal <- leaflet::colorBin(
+    palette = "YlGnBu",
+    domain = range(counties_sf$median_hh_income),
+    bins = 5
+)
+
+# this should have generated a legend on its own but didn't
+counties_sf |>
+    leaflet::leaflet() |>
+    leaflet::addProviderTiles("Stadia.AlidadeSmooth") |>
+    leaflet::addPolygons(
+        color = "#333",
+        weight = 1,
+        opacity = 1,
+        fillOpacity = 0.7,
+        fillColor = ~ income_pal(median_hh_income)
+    ) |>
+    leaflet::addLegend(
+        pal = income_pal,
+        values = ~median_hh_income,
+        position = "bottomleft"
+    )
+```
+
+You can add a popup or tooltip (instead called a label here) so your reader can click or hover over shapes and get more information. This can be simple text, or you can put together more complex HTML.
+
+```{r}
+#| label: leaflet-popup
+
+counties_sf |>
+    leaflet::leaflet() |>
+    leaflet::addProviderTiles("Stadia.AlidadeSmooth") |>
+    leaflet::addPolygons(
+        color = "#333",
+        weight = 1,
+        opacity = 1,
+        fillOpacity = 0.7,
+        fillColor = ~ income_pal(median_hh_income),
+        popup = ~ paste(name, dollar(median_hh_income), sep = ": ")
+    ) |>
+    leaflet::addLegend(
+        pal = income_pal,
+        values = ~median_hh_income,
+        position = "bottomleft"
+    )
+```
+
+To get more complicated than that, I'd recommend writing a function to create HTML for your popup, creating a variable just for popup text, and using that with some CSS styling. You can use functions from the `htmltools` package to make this easier if you don't know much about HTML (it's worth learning at least a little bit though).
+
+You can write CSS as quarto code chunks the same way you'd write R
+
+```{css}
+div.leaflet-popup h4 {
+  font-size: 0.9rem;
+  margin-top: 0;
+  margin-bottom: 0.25rem;
+}
+
+div.leaflet-popup ul {
+  list-style: none;
+  padding: 0;
+}
+```
+
+```{r}
+#| label: leaflet-popup-html
+make_choro_popup <- function(name, total_pop, median_hh_income) {
+    # put name in level 4 header, attributes in unordered list
+    paste(
+        htmltools::h4(name),
+        htmltools::tags$ul(
+            htmltools::tags$li(
+                htmltools::strong("Total population: "),
+                comma(total_pop)
+            ),
+            htmltools::tags$li(
+                htmltools::strong("Median household income: "),
+                dollar(median_hh_income)
+            )
+        )
+    )
+}
+
+# need to map over parallel list of columns to generate popup for each location
+counties_w_popup <- counties_sf |>
+    dplyr::mutate(
+        popup = purrr::pmap(
+            list(name, total_pop, median_hh_income),
+            make_choro_popup
+        )
+    )
+counties_w_popup$popup[[1]]
+
+counties_w_popup |>
+    leaflet::leaflet() |>
+    leaflet::addProviderTiles("Stadia.AlidadeSmooth") |>
+    leaflet::addPolygons(
+        color = "#333",
+        weight = 1,
+        opacity = 1,
+        fillOpacity = 0.7,
+        fillColor = ~ income_pal(median_hh_income),
+        popup = ~popup
+    ) |>
+    leaflet::addLegend(
+        pal = income_pal,
+        values = ~median_hh_income,
+        position = "bottomleft",
+        title = "Median household income",
+        labFormat = leaflet::labelFormat(prefix = "$")
+    )
+```
+
+If you want to learn more about basic web development, Mozilla has really good references on [HTML](https://developer.mozilla.org/en-US/docs/Web/HTML) and [CSS](https://developer.mozilla.org/en-US/docs/Web/CSS). [Codecademy](https://www.codecademy.com/catalog/language/html-css) is where I first started learning web development like 15 years ago when it was all free (a lot is still free).
+
+## More about raster data
+
+### Tree canopy
+
+There's a script in [./misc_scripts/tree_canopy.R](../misc_scripts/tree_canopy.R) that downloads tree canopy cover data from [MRLC](https://www.mrlc.gov/data). Apparently the service URLs change, so the R package I used doesn't seem to be set up to get the most recent data, so this is a couple years old but it's just an example. After downloading subsets of that data that covers the Baltimore area (same extent as the categorical landcover data from `justviz::load_land_cover`), it gets written out as tif files, one for 2011 and one for 2021.
+
+```{r}
+#| label: read-tree-cover
+# make a list of file names, then map over to read them
+# silly with only 2 files but this is how I manage working with
+# dozens of files at a time
+canopy <- list.files(
+    here::here("assets"),
+    pattern = "canopy",
+    full.names = TRUE
+) |>
+    rlang::set_names(\(x) xfun::sans_ext(basename(x))) |>
+    purrr::map(terra::rast) |>
+    # grab list names to apply to each raster
+    purrr::imap(function(rast, id) setNames(rast, id)) |>
+    # reproject and trim NA
+    purrr::map(terra::project, "epsg:2248") |>
+    purrr::map(terra::trim) |>
+    # bind both rasters into one with 2 layers
+    terra::rast()
+
+canopy
+```
+
+Tree canopy cover values are percentages from 0 to 100 (if you read the data in yourself, know that 254 is NA; use `terra::NAflag` to make this explicit).
+
+```{r}
+#| label: tcc-plot-1
+#| fig-width: 8 
+#| fig-height: 6
+ggplot() +
+    tidyterra::geom_spatraster(data = canopy) +
+    # tidyterra exposes a lyr variable for faceting
+    facet_wrap(~lyr) +
+    # use limits to force 0-100 scale
+    scale_fill_distiller(
+        palette = "YlGn",
+        direction = 1,
+        na.value = NA,
+        limits = c(0, 100)
+    ) +
+    scale_x_continuous(expand = expansion()) +
+    scale_y_continuous(expand = expansion()) +
+    labs(title = "Tree canopy cover, 2011 & 2021") +
+    theme(legend.position = "bottom") +
+    coord_sf(ndiscr = 0)
+```
+
+Instead of every percentage value, we might just want values below or above a threshold. I did this before with a group looking at residential areas with 30%+ canopy cover. There are much more refined ways to do this, including setting factor values for the threshold, binning to more than one threshold, and setting limits on the fill legend.
+
+```{r}
+#| label: tcc-thresh
+# make boolean of whether cells of 30+
+canopy_30 <- canopy$canopy_2021 >= 30
+
+greens <- RColorBrewer::brewer.pal(5, "YlGn")
+county_crop <- counties_sf |>
+    sf::st_transform(2248) |>
+    sf::st_crop(terra::ext(canopy))
+ggplot() +
+    tidyterra::geom_spatraster(data = canopy_30) +
+    # force a legend
+    geom_sf(
+        aes(color = "County boundaries"),
+        data = county_crop,
+        fill = NA,
+        linewidth = 0.5
+    ) +
+    scale_fill_manual(
+        values = c("TRUE" = greens[4], "FALSE" = "white"),
+        na.value = "gray70"
+    ) +
+    scale_color_manual(values = c("County boundaries" = "gray10")) +
+    labs(
+        title = "Tree canopy cover of 30% or more, 2021",
+        fill = "30%+ canopy cover",
+        color = NULL
+    ) +
+    scale_x_continuous(expand = expansion()) +
+    scale_y_continuous(expand = expansion()) +
+    coord_sf(ndiscr = 0)
+```
+
+Use `terra::extract` to summarize the raster data over a set of polygons. In this case, assign raster cells to tracts and take the mean by tract.
+
+```{r}
+#| label: tcc-vec
+tracts_vect <- justviz::tracts_sf |>
+    sf::st_transform(2248) |>
+    sf::st_as_sfc() |>
+    terra::vect()
+
+# returns a data frame---bind it back onto tracts_sf
+canopy_by_tract <- terra::extract(
+    canopy,
+    tracts_vect,
+    fun = mean,
+    na.rm = TRUE
+)
+tract_canopy_sf <- justviz::tracts_sf |>
+    sf::st_transform(2248) |>
+    cbind(canopy_by_tract)
+head(tract_canopy_sf)
+
+tract_canopy_sf |>
+    # tidy to get year as a variable
+    # use regex pattern matching to extract years
+    tidyr::pivot_longer(
+        dplyr::matches("^canopy"),
+        names_to = c(".value", "year"),
+        names_sep = "_"
+    ) |>
+    ggplot() +
+    geom_sf(aes(fill = canopy), color = "white", linewidth = 0) +
+    scale_fill_distiller(
+        palette = "YlGn",
+        direction = 1,
+        na.value = "gray80"
+    ) +
+    facet_wrap(vars(year)) +
+    labs(title = "Avg tree canopy cover by tract, 2021") +
+    theme(legend.position = "bottom") +
+    coord_sf(ndiscr = 0)
+```
+
+Notice how values get washed out at the tract level: the scale only goes up barely over 60, whereas there are raster cells with 100% coverage.
+
+```{r}
+#| label: tcc-diff
+tract_canopy_sf |>
+    dplyr::mutate(change = canopy_2021 - canopy_2011) |>
+    # bin with manual breaks
+    dplyr::mutate(
+        change_brk = cut(
+            change,
+            breaks = c(-100, -5, -2.5, 2.5, 5, 100),
+            include.lowest = TRUE
+        )
+    ) |>
+    ggplot() +
+    geom_sf(aes(fill = change_brk), color = "white", linewidth = 0) +
+    geom_sf(data = county_crop, fill = NA) +
+    # set drop = FALSE to make sure all levels are included even if not in data
+    scale_fill_brewer(palette = "BrBG", drop = FALSE) +
+    labs(
+        title = "Percentage point change in tree canopy cover\nby tract, 2011-2021",
+        fill = "Pct pt change"
+    ) +
+    coord_sf(ndiscr = 0)
+```
+
+
+### Astronomy stuff
+
+* Here are some [very pretty maps](https://tabletopwhale.com/2019/06/24/a-geologic-map-of-mars.html) of Mars, including [code](https://github.com/eleanorlutz/mars_geology_atlas_of_space) in Python
+* [Astrogeology data](https://pilot.wr.usgs.gov/) from USGS
+* [Planetary mapping courses](https://www.planetarymapping.eu/) from Europlanet, has data and code on Zenodo and GitHub (student membership is 25 euros a year, hint hint)
+
+## Handling larger spatial data
+
+The full CONUS tree canopy data for one year is about 4GB zipped and is probably too big to fit in a lot of laptops' memory, especially for doing any computations. MRLC has direct downloads of the full rasters or a map service to download cropped to a specific window; that's what the `FedData` package uses. Even still, trying to polygonize the tree canopy raster for just the Baltimore area kept crashing the R session on my smaller (16GB RAM) laptop.
+
+If you're working with larger datasets, like large rasters or files with a million or more points, you'll likely want to move things into a database. This lets you work with data without keeping it all in your computer's memory. Some databases have extensions for spatial data, both vector and raster. RStudio and Positron both have tools to make connecting to and querying databases easier.
+
+I've mostly used [PostGIS](https://postgis.net/), the spatial data extension to PostgreSQL. This has been around a long time, so it's a classic workhorse, and `sf` takes its function names from PostGIS so it will be fairly familiar for you. The downside is it requires a server, so you'll need to run one locally or have access to one on a different machine (I generally run Postgresql/PostGIS servers in a [Docker container](https://github.com/postgis/docker-postgis)).
+
+Some other databases don't require servers; they save to a local file. In this case if you were collaborating with someone else, you'd need to put the file somewhere you can both access it, and it likely won't fit on GitHub. But being file-based, the overhead is much simpler. SQLite and duckdb are both file-based and have spatial extensions. [SQLite](https://www.gaia-gis.it/fossil/libspatialite/index), as the name implies, is a lightweight database type but may lack some features you need. [duckdb](https://duckdb.org/docs/2.0/core_extensions/spatial/overview) is my favorite, and it uses a lot of the same function names as PostGIS as well. It's also extremely easy to get data into a duckdb database, which is often a pain point for building a database.
+
+There are lots of other database types but those are the ones I have the most experience with. There are also tools like Spark for if you get into really large datasets (the data science program has a class on Big Data if you're interested).
+
+Some resources for learning about databases in R:
+
+* Chapter 21 in @wickham2023
+* [This tutorial](https://solutions.posit.co/connections/db/) from Posit
+* Not specific to R, but I like [SQL Tutorial](https://www.sqltutorial.org/) as a reference
+
+## JSON data
+
+Here's paleobiology data that I know nothing about. Maybe we can figure it out together. We can download it in JSON format to get the metadata and observations, then separate them. Otherwise we'll have a csv file with a bunch of annoying rows masquerading as our data.
+
+```{r}
+#| label: fossils
+fossils_path <- here::here("assets/reef_fossils.json")
+if (!file.exists(fossils_path)) {
+    # make sure to include coordinates
+    download.file(
+        "https://paleobiodb.org/data1.2/occs/list.json?datainfo&rowcount&envtype=,reef&show=class,plant,coords",
+        fossils_path
+    )
+}
+
+fossils_read <- jsonlite::fromJSON(fossils_path)
+str(fossils_read, max.level = 1)
+
+# then convert records data frame
+fossils_sf <- fossils_read[["records"]] |>
+    # parse_number can be safer than as.numeric for converting strings
+    dplyr::mutate(dplyr::across(c(lng, lat), readr::parse_number)) |>
+    dplyr::mutate(
+        geometry = purrr::map2(lng, lat, function(x, y) sf::st_point(c(x, y)))
+    ) |>
+    sf::st_as_sf(crs = 4326)
+
+fossils_sf |>
+    ggplot() +
+    geom_sf(
+        data = rnaturalearth::ne_countries(),
+        fill = "white",
+        color = "gray40"
+    ) +
+    geom_sf(alpha = 0.05, size = 0.1) +
+    coord_sf(crs = "ESRI:54012") +
+    labs(title = "Reef fossil observations?")
+```
+
+## Fonts
+
+Working with fonts in ggplot is harder than it should be. The package I use for this is [`showtext`](https://github.com/yixuan/showtext). It can load fonts from your computer or download them from [Google Fonts](https://fonts.google.com/), and, once you trigger its use with `showtext::showtext_auto` or `showtext::showtext_begin`, it will let you use fonts that you've registered in your ggplot functions by setting `family = "Registered font family name"` in a geom or theme element.
+
+However, it makes the resolution go crazy. Originally I'd thought it was mostly an issue with a retina display, but I've had the same problems on both Mac with a retina display and Linux without one. If it's really annoying me, I'll work on my plots without custom fonts, and only start using `showtext` once I'm putting on finishing touches and exporting image files.
+
+### Picking fonts
+
+@muth2024a has good suggestions for picking fonts for data visualization. The big things in my mind are:
+
+1. The font is legible at small sizes, on small screens, and in print (i.e. not too narrow, easy to distinguish characters with similar shapes, no super thin lines)
+2. Numbers align at the baseline (i.e. no [old style](https://en.wikipedia.org/wiki/Text_figures) numbers)
+3. Numbers have relatively similar widths, especially for tables
+
+That last one is more of a nice-to-have, but if I'm in control of the design for something with large tables, especially if there are counts instead of just percentages, I'll opt for a font with more squarish numbers with similar widths. In theory I'd love to use monospace fonts, but I don't think most people like that. I often use Barlow Semi Condensed for this, which is on Google Fonts or can be downloaded free. You'll almost always want to use sans-serif fonts, and ["grotesque"](https://fonts.google.com/knowledge/introducing_type/making_sense_of_typographic_classifications) ones often work well.
+
+```{r}
+#| label: font-tables
+dummy <- data.frame(
+    group = letters[1:3],
+    count = c(1111, 689, 50),
+    share = c(0.1, 0.34, 0.08)
+)
+
+gt_to_font <- gt::gt(dummy) |>
+    gt::fmt_percent(columns = share, decimals = 0)
+
+gt_to_font |>
+    gt::opt_table_font(font = gt::google_font("Urbanist"))
+
+gt_to_font |>
+    gt::opt_table_font(font = gt::google_font("Barlow Semi Condensed"))
+```
+
+In the first example, the font has such narrow 1s that 1,111 takes up much less horizontal space than 689, making it seem at a glance like the first number is smaller.
+
+### `showtext`
+
+Note that styling of theme elements and styling of text geoms are done separately (there are some newer arguments to unify them, but let's stick with the older manual way), so you'll set the font family of both the text geom and the theme default.
+
+```{r}
+#| label: showtext-plot
+# activate showtext
+showtext::showtext_auto()
+sysfonts::font_add_google("Barlow Semi Condensed")
+
+nice_fonts <- justviz::acs |>
+    dplyr::filter(
+        name %in%
+            c(
+                "United States",
+                "Maryland",
+                "Baltimore city",
+                "Baltimore County",
+                "Howard County",
+                "Anne Arundel County"
+            )
+    ) |>
+    dplyr::mutate(
+        name = forcats::as_factor(name) |>
+            forcats::fct_reorder(total_cost_burden)
+    ) |>
+    ggplot(aes(x = total_cost_burden, y = name)) +
+    geom_col(width = 0.8) +
+    geom_text(
+        aes(label = percent(total_cost_burden)),
+        nudge_x = -0.025,
+        color = "white",
+        fontface = "bold",
+        family = "Barlow Semi Condensed"
+    ) +
+    scale_x_continuous(breaks = NULL, expand = expansion(mult = c(0, 0.05))) +
+    labs(title = "Cost burden rate, 2024", x = NULL, y = NULL) +
+    theme_minimal(base_family = "Barlow Semi Condensed", base_size = 12) +
+    theme(panel.grid.major.y = element_blank())
+
+nice_fonts
+```
+
+The text comes out way too small. When you run it in RStudio, it probably comes out way too big. Change the resolution that `showtext` uses; 300 DPI is often what's used in print (there are other places to set resolution and they all become a rat's nest together).
+
+```{r}
+#| label: showtext-dpi
+showtext::showtext_opts(dpi = 300)
+nice_fonts
+```
+
