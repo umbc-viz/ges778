@@ -1,0 +1,191 @@
+---
+title: Spatial joins
+---
+
+Here are some quick notes on ways to join non-aligned geometries, in order from least to most statistically rigorous (remember that our focus in this class is less on statistical rigor and more on good visual communication).
+
+For example shapes, I'll use census tracts as my small area and one of the shapes from the Native Land map as my bigger area (the Choptank ancestral land on the Eastern Shore). I'm also using non-cartographic boundary shapefiles (`cb = FALSE`), which means the shapes will be more accurate (we usually use CB ones since we're focused on simple visualizations).
+
+In each case, I'm filtering tracts for the ones that intersect with the Choptank land, by whichever definition of "intersects" I'm using.
+
+```{r}
+#| label: setup
+library(ggplot2)
+
+qual_pal <- rcartocolor::carto_pal(name = "Vivid")
+theme_set(theme_minimal())
+
+tracts <- tigris::tracts(state = "MD", cb = FALSE) |>
+    # filter for only tracts with land area
+    dplyr::filter(ALAND > 0) |>
+    dplyr::select(tract = GEOID) |>
+    sf::st_transform(2248) |>
+    # for easier calculations, drop units from area
+    dplyr::mutate(tract_area = as.numeric(sf::st_area(geometry)))
+native <- sf::st_read(here::here("extras/native_land_balt.json"))
+choptank <- native |>
+    dplyr::filter(Name == "Choptank") |>
+    dplyr::select(territory = Name) |>
+    sf::st_transform(sf::st_crs(tracts))
+
+# quick crappy function to simplify this
+map_intersection <- function(trct_sf) {
+    ggplot() +
+        geom_sf(
+            data = trct_sf,
+            fill = qual_pal[1],
+            alpha = 0.2,
+            color = "black"
+        ) +
+        geom_sf(
+            data = choptank,
+            fill = qual_pal[4],
+            alpha = 0.3,
+            color = qual_pal[4]
+        )
+}
+
+map_intersection(tracts)
+```
+
+`sf`'s predicate functions return matrices of boolean values, either sparse matrices or dense matrices. With a sparse matrix, you can decide two areas intersect if the matrix cell representing that pair has a length > 0. In this case, we'd only have a length of 1 if there's an intersection, since I'm only joining with one native territory.
+
+
+Great trick: `length` gets the length of 1 vector/list/whatever; `lengths` gets the length of *each* item in a vector/list/whatever.
+
+Example of a sparse matrix:
+
+```{r}
+#| label: sparse-mtx
+# filtering for Caroline County
+tracts |>
+    dplyr::filter(grepl("^24011", tract)) |>
+    sf::st_intersects(choptank)
+```
+
+## Is the middle of one shape inside the other?
+
+As a quick way to define the middle, we can take centroids of tracts and just find whether they're inside the Choptank land. There are more complex ways to find centroids, such as weighted by population or only including land area, not water. We'll do the easiest, which is just the center of mass of the shape (note that this isn't required to actually be inside the shape).
+
+```{r}
+#| label: centroid
+within_cents <- tracts |>
+    sf::st_centroid() |>
+    dplyr::filter(lengths(sf::st_within(geometry, choptank)) > 0)
+
+nrow(within_cents)
+
+by_centroid <- tracts |>
+    dplyr::filter(tract %in% within_cents$tract)
+
+map_intersection(by_centroid)
+```
+
+24 tracts have a centroid inside the Choptank land.
+
+
+## Do these shapes intersect in some way?
+
+You can just check whether shapes intersect, and treat it as a boolean (true/false). `sf::st_intersects` is the most basic predicate function, but the help page includes them all. We'll stick with `st_intersects`.
+
+
+
+```{r}
+#| label: intersects-bool
+intersect_bool <- tracts |>
+    dplyr::filter(lengths(sf::st_intersects(geometry, choptank)) > 0)
+
+nrow(intersect_bool)
+
+map_intersection(intersect_bool)
+```
+
+28 tracts intersect in some way. Many of these tracts overlap entirely or mostly with the Choptank land, but some only intersect in a small area. You also might run into a situation where the intersections are just a line or point, especially if both shapes are administrative boundaries and therefore run along the same streets or county boundaries. (In this case, you could use `sf::st_dimension`, and filter for only 2D intersections).
+
+If you just need to know whether two places intersect, this is fine.
+
+## Do these shapes intersect in a way that matters?
+
+Maybe you decide shapes need to intersect by at least some area, either as an absolute area or as a percentage of the tract's total area. 
+
+First, absolute with an arbitrary threshold of 1 square mile (hence why I reprojected to 2248 to get feet). This uses `sf::st_intersection` to get what the intersection actually *is*, rather than just whether it exists.
+
+```{r}
+#| label: intersect-thresh
+intersection_1sqmi <- tracts |>
+    sf::st_intersection(choptank) |>
+    dplyr::mutate(intersect_area = as.numeric(sf::st_area(geometry))) |>
+    # a wrinkle: what if tract's entire area is under the threshold?
+    dplyr::filter(intersect_area >= (5280 * 5280) | tract_area <= (5280 * 5280))
+
+# then go back to original tracts to retain those geometries
+intersect_1sqmi <- tracts |>
+    dplyr::filter(tract %in% intersection_1sqmi$tract)
+
+nrow(intersect_1sqmi)
+
+map_intersection(intersect_1sqmi)
+```
+
+This drops 2 tracts that had less than 1 square mile of intersection, with the caveat that any tracts smaller than that threshold are still included.
+
+Second, percentage of total area (this will handle that caveat); let's say at least 50% of the tract needs to be in the intersecting area.
+
+```{r}
+#| label: intersect-pct
+intersection_50pct <- tracts |>
+    sf::st_intersection(choptank) |>
+    dplyr::mutate(intersect_area = as.numeric(sf::st_area(geometry))) |>
+    dplyr::mutate(pct = intersect_area / tract_area) |>
+    dplyr::filter(pct >= 0.5)
+
+intersect_50pct <- tracts |>
+    dplyr::filter(tract %in% intersection_50pct$tract)
+
+map_intersection(intersect_50pct)
+```
+
+
+## Calculations
+
+If you need to calculate something like how many people live in tracts that intersect with the Choptank land, after choosing a definition of intersecting, you need to choose a way to measure this. 
+
+Say you want to calculate how many people live inside the Choptank area, based on tract populations. The simplest way would be to just treat tracts as inside or outside the area, based on one of the methods above, and then total up the populations of those tracts. You should then be careful in how you describe it in your more detailed methodology, such as "x,xxx people live in tracts that intersect with the Choptank land by at least 1 square mile."
+
+```{r}
+#| label: overlap-total
+intersect_bool |>
+    dplyr::left_join(justviz::acs, by = c("tract" = "name")) |>
+    sf::st_drop_geometry() |>
+    dplyr::group_by(method = "intersects boolean") |>
+    dplyr::summarise(total_pop = sum(total_pop))
+
+intersect_1sqmi |>
+    dplyr::left_join(justviz::acs, by = c("tract" = "name")) |>
+    sf::st_drop_geometry() |>
+    dplyr::group_by(method = "intersects 1sq mi") |>
+    dplyr::summarise(total_pop = sum(total_pop))
+
+intersect_50pct |>
+    dplyr::left_join(justviz::acs, by = c("tract" = "name")) |>
+    sf::st_drop_geometry() |>
+    dplyr::group_by(method = "intersects 50%") |>
+    dplyr::summarise(total_pop = sum(total_pop))
+```
+
+Remember that both the area and percentage thresholds are completely arbitrary, but both give you a total population of at least 10,000 less than just using tracts with *any* amount of intersection. 
+
+The more rigorous way to do this would be to interpolate between tracts and the larger area in some way, with the easiest being areal-weighted interpolation with `sf::st_interpolate_aw`. This is similar to using the percentage of land area in the intersection, but it then weights the numbers by the percentage of land area in each intersection. Read the docs carefully to understand what goes where and the difference in extensive vs intensive variables. 
+
+```{r}
+#| label: interp 
+tracts |>
+    dplyr::left_join(justviz::acs, by = c("tract" = "name")) |>
+    dplyr::select(total_pop) |>
+    sf::st_interpolate_aw(to = choptank, extensive = TRUE)
+```
+
+That's in the ballpark of our other calculations, but it's smaller since it only includes the fraction of the population assumed to be inside the intersecting areas, not the entire tract that has some intersection.
+
+
+What I usually do since I'm working with data about specific populations and need them to be fairly precise, is I get blocks with population and household count data from whatever is the most recent decennial census (this is the only common way to get block-level data, but only includes a few basic counts). I get the intersection of my two areas, then assign each block to a single intersection using one of the simple methods here. From that, I calculate the number of people and households in the intersecting areas, and then calculate the percentage of people and households from each tract that are inside each intersection, then use those as interpolation weights depending on whether I'm calculating a people-based metric (e.g. poverty rate) or a household-based one (e.g. cost burden rate). It's a lot of work, and I have detailed notes in my scripts and also have to draw it out on paper each time because it confuses me. You don't need to do that here, but you might at some point.
